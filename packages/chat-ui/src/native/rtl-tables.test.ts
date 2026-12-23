@@ -125,6 +125,21 @@ describe("separateTables", () => {
     );
   });
 
+  it("still separates a table after a code block or a code example of one", () => {
+    for (const before of [
+      ["```", "code", "```"],
+      ["> ~~~", "> code", ">~~~"],
+      ["> ~~~", "> code"],
+      ["10. ~~~", "    code", "    ~~~"],
+      ["- item", "    - ~~~", "      code", "      ~~~"],
+      ["Example:", "", "    - ~~~"],
+    ]) {
+      expect(separateTables([...before, "", "**Summary**", ...table].join("\n"))).toBe(
+        [...before, "", "**Summary**", "", ...table].join("\n"),
+      );
+    }
+  });
+
   it("leaves tables that already start a block, and look-alikes, unchanged", () => {
     for (const markdown of [
       ["**Summary**", "", ...table],
@@ -136,6 +151,7 @@ describe("separateTables", () => {
       ["```", "Summary", ...table, "```"],
       ["- ~~~markdown", "  Summary", ...table.map((row) => `  ${row}`), "  ~~~"],
       ["1. ```", "   Summary", ...table.map((row) => `   ${row}`), "   ```"],
+      ["- item", "  - ~~~", "    Summary", ...table.map((row) => `    ${row}`), "    ~~~"],
       ["Example:", "", "    Summary", ...table.map((row) => `    ${row}`)],
       ["Summary", "| Column A | Column B |", "|---|---|---|"],
       ["> Totals", ...table],
@@ -143,4 +159,22 @@ describe("separateTables", () => {
       expect(separateTables(markdown.join("\n"))).toBe(markdown.join("\n"));
     }
   });
+});
+
+it("resumes table layout when a quoted code block closes or its quote ends", () => {
+  const table = "| א | ב |\n| --- | --- |";
+  const closed = "> ~~~\n> code\n>~~~";
+  expect(reorderRtlTables(`${closed}\n> | א | ב |\n> | --- | --- |`, false)).toBe(
+    `${closed}\n> | ב | א |\n> | ---: | ---: |`,
+  );
+  for (const block of [closed, "> ~~~\n> code"]) {
+    expect(reorderRtlTables(`${block}\n\n${table}`, false)).toBe(
+      `${block}\n\n| ב | א |\n| ---: | ---: |`,
+    );
+  }
+});
+
+it("keeps code intact when indentation changes between nested quote markers", () => {
+  const code = "> > ~~~\n>  > code\n> > | א | ב |\n> > | --- | --- |\n> > ~~~";
+  expect(reorderRtlTables(code, false)).toBe(code);
 });
