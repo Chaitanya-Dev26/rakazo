@@ -2,7 +2,8 @@ import { containsRtlLetter, tableTextDirection } from "../text-direction";
 
 const DELIMITER_CELL = /^:?-{1,}:?$/;
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/;
-const BLOCKQUOTE_PREFIX = /^( {0,3}(?:> ?)+)/;
+// Each nested marker allows three spaces of indentation after the optional quote space.
+const BLOCKQUOTE_PREFIX = /^( {0,3}>(?: {0,4}>)* ?)/;
 const BLOCK_INTERRUPT = /^ {0,3}(?:#{1,6}(?:\s|$)|[-*+]\s|\d+[.)]\s)/;
 
 function isThematicBreak(content: string): boolean {
@@ -18,7 +19,7 @@ function isThematicBreak(content: string): boolean {
   return count >= 3;
 }
 
-type FenceState = { char: "`" | "~"; length: number; prefix: string };
+type FenceState = { char: "`" | "~"; length: number; depth: number };
 
 type PrefixedLine = { prefix: string; content: string };
 
@@ -27,6 +28,10 @@ function splitPrefix(line: string): PrefixedLine {
   if (!match) return { prefix: "", content: line };
   const prefix = match[1] ?? "";
   return { prefix, content: line.slice(prefix.length) };
+}
+
+function quoteDepth(prefix: string): number {
+  return prefix.split(">").length - 1;
 }
 
 function isClosingFence(content: string, fence: FenceState): boolean {
@@ -44,7 +49,7 @@ function openFence(prefix: string, content: string): FenceState | null {
   const char = run[0] as "`" | "~";
   // Backtick info strings cannot contain backticks in CommonMark.
   if (char === "`" && content.slice(match[0].length).includes("`")) return null;
-  return { char, length: run.length, prefix };
+  return { char, length: run.length, depth: quoteDepth(prefix) };
 }
 
 /**
@@ -207,9 +212,11 @@ export function reorderRtlTables(markdown: string, nativeLayoutRtl: boolean): st
     const line = lines[i]!;
     const { prefix, content } = splitPrefix(line);
 
+    // A quoted fence ends with its container. Spaces after quote markers are optional.
+    if (fence && quoteDepth(prefix) < fence.depth) fence = null;
     if (fence) {
       output.push(line);
-      if (prefix === fence.prefix && isClosingFence(content, fence)) {
+      if (quoteDepth(prefix) === fence.depth && isClosingFence(content, fence)) {
         fence = null;
       }
       i += 1;
@@ -289,7 +296,12 @@ export function reorderRtlTables(markdown: string, nativeLayoutRtl: boolean): st
 }
 
 const INDENTED_CODE = /^(?: {4}|\t)/;
-const LIST_ITEM_MARKER = /^\s*(?:[-*+]|\d{1,9}[.)])[ \t]+/;
+const LIST_ITEM_MARKER = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+/;
+
+/** Removes up to `width` leading spaces, the indentation that places a line inside a list item. */
+function dedent(content: string, width: number): string {
+  return content.slice(Math.min(width, content.search(/\S|$/)));
+}
 
 /** Plain paragraph text, which GFM lets a table header follow without a blank line. */
 function isParagraphLine(content: string): boolean {
@@ -313,19 +325,27 @@ export function separateTables(markdown: string): string {
   const lines = markdown.split(/\r?\n/);
   const output: string[] = [];
   let fence: FenceState | null = null;
+  // Where the current list item's text starts, so its fences and code are read relative to it.
+  let listIndent = 0;
   // The table the previous line belongs to, so its rows are never read as prose.
   let table: { prefix: string; delimiterAt: number } | null = null;
   let changed = false;
 
   for (const [i, line] of lines.entries()) {
     const { prefix, content } = splitPrefix(line);
+    const itemContent = dedent(content, listIndent);
+    // A quoted fence ends with its container.
+    if (fence && quoteDepth(prefix) < fence.depth) fence = null;
     if (fence) {
-      if (prefix === fence.prefix && isClosingFence(content, fence)) fence = null;
+      if (quoteDepth(prefix) === fence.depth && isClosingFence(itemContent, fence)) fence = null;
       output.push(line);
       continue;
     }
+    if (content.trim()) listIndent = content.length - itemContent.length;
     // A fence may also open on a list item's first line.
-    fence = openFence(prefix, content.replace(LIST_ITEM_MARKER, ""));
+    const marker = LIST_ITEM_MARKER.exec(itemContent)?.[0] ?? "";
+    listIndent += marker.length;
+    fence = openFence(prefix, itemContent.slice(marker.length));
     if (fence) table = null;
     // As in GFM, any line up to a blank line or another block continues the table.
     if (
@@ -338,7 +358,7 @@ export function separateTables(markdown: string): string {
     if (
       !fence &&
       !table &&
-      !INDENTED_CODE.test(content) &&
+      !INDENTED_CODE.test(itemContent) &&
       below?.prefix === prefix &&
       tableStart(content, below.content)
     ) {
